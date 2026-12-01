@@ -2,7 +2,7 @@ use crate::decoder::{LineDecoder, SseDecoder};
 use crate::error::map_reqwest_error;
 use crate::{
     Capabilities, ChatDelta, ChatMessage, ChatRequest, ChatResponse, ChatRole, LlmError,
-    ProviderKind, ProviderProfile, TokenUsage,
+    ProviderKind, ProviderProfile, TokenUsage, ToolCall, ToolCallDelta, ToolDefinition,
 };
 use async_trait::async_trait;
 use futures_util::StreamExt;
@@ -48,16 +48,9 @@ pub trait LlmProvider: Send + Sync {
 
     /// Embeds texts into vectors for semantic retrieval, when the provider supports it.
     ///
-    /// Callers treat a [`LlmError::Unsupported`] response as "no semantic re-ranking" and fall
-    /// back to lexical fusion; they must never fail a search because embeddings are missing.
-    /// The `security_level` is the classification of the document the texts belong to:
-    /// implementations MUST refuse to send restricted (secret/confidential) content to a
-    /// remote provider, mirroring the gate [`LlmProvider::chat`] applies.
-    ///
     /// # Errors
     ///
-    /// Returns a stable, redacted [`LlmError`] for validation, security, network, HTTP, and
-    /// response parsing failures, or [`LlmError::Unsupported`] when the provider cannot embed.
+    /// Returns a stable, redacted [`LlmError`] or [`LlmError::Unsupported`].
     async fn embed(
         &self,
         _texts: &[String],
@@ -68,13 +61,9 @@ pub trait LlmProvider: Send + Sync {
 
     /// Lists the model identifiers the upstream service currently exposes.
     ///
-    /// The default implementation returns an empty list so lightweight test providers do not need
-    /// to implement model discovery.
-    ///
     /// # Errors
     ///
-    /// Returns a stable, redacted [`LlmError`] for validation, network, HTTP, timeout, and response
-    /// parsing failures.
+    /// Returns a stable, redacted [`LlmError`].
     async fn list_models(&self) -> Result<Vec<String>, LlmError> {
         Ok(Vec::new())
     }
@@ -83,7 +72,6 @@ pub trait LlmProvider: Send + Sync {
 pub struct ProviderClient {
     profile: ProviderProfile,
     client: Client,
-    /// Same policy as `client` but without a whole-request deadline, for streaming responses.
     stream_client: Client,
     stream_header_timeout: Duration,
     api_key: Option<String>,
@@ -91,8 +79,6 @@ pub struct ProviderClient {
 
 impl ProviderClient {
     /// Creates a client from validated, non-sensitive provider metadata and an optional secret.
-    ///
-    /// The secret is held only in this Rust object and is never part of a serializable type.
     ///
     /// # Errors
     ///
@@ -177,13 +163,10 @@ impl ProviderClient {
 
     fn embeddings_endpoint(&self) -> Result<Url, LlmError> {
         let base = self.api_base()?;
-        let endpoint = "embeddings";
-        base.join(endpoint)
+        base.join("embeddings")
             .map_err(|_| LlmError::InvalidConfiguration)
     }
 
-    /// A configured path is the complete API root. Host-only URLs keep the historic defaults
-    /// so common OpenAI/Anthropic and Ollama configurations remain usable without a path.
     fn api_base(&self) -> Result<Url, LlmError> {
         let mut base = self.base_url()?;
         if base.path().trim_matches('/').is_empty() {
@@ -219,7 +202,6 @@ impl ProviderClient {
         Ok(self.authorize(self.client.post(self.chat_endpoint()?).json(body)))
     }
 
-    /// Streams use separate header and idle deadlines rather than a whole-response deadline.
     fn post_stream(&self, body: &impl Serialize) -> Result<reqwest::RequestBuilder, LlmError> {
         Ok(self.authorize(self.stream_client.post(self.chat_endpoint()?).json(body)))
     }
@@ -251,18 +233,7 @@ impl ProviderClient {
         ensure_success(response)
     }
 
-    /// Cline Pass fronts reasoning models whose hidden thinking also counts against
-    /// `max_tokens`; an engine-sized budget can be exhausted before any content is produced.
-    /// Omitting the field lets the gateway apply the model's own completion limit.
-    fn without_completion_cap(&self, mut request: ChatRequest) -> ChatRequest {
-        if self.profile.id == "cline-pass" {
-            request.max_tokens = None;
-        }
-        request
-    }
-
     async fn chat_openai(&self, request: ChatRequest) -> Result<ChatResponse, LlmError> {
-        let request = self.without_completion_cap(request);
         let body = OpenAiRequest::new(&self.profile.model, request, false);
         let response = self.send(&body).await?;
         let response: OpenAiResponse = decode_json(response).await?;
@@ -271,10 +242,17 @@ impl ProviderClient {
             .into_iter()
             .next()
             .ok_or(LlmError::InvalidResponse)?;
+        let tool_calls = choice
+            .message
+            .tool_calls
+            .into_iter()
+            .map(OpenAiToolCall::into_tool_call)
+            .collect();
         Ok(ChatResponse {
             content: choice.message.content.unwrap_or_default(),
             finish_reason: choice.finish_reason,
             usage: response.usage.map(OpenAiUsage::into_usage),
+            tool_calls,
         })
     }
 
@@ -283,7 +261,6 @@ impl ProviderClient {
         request: ChatRequest,
         sender: Sender<ChatDelta>,
     ) -> Result<(), LlmError> {
-        let request = self.without_completion_cap(request);
         let body = OpenAiRequest::new(&self.profile.model, request, true);
         let response = self.send_streaming(&body).await?;
         let mut stream = response.bytes_stream();
@@ -446,10 +423,11 @@ impl ProviderClient {
             } else {
                 "id"
             };
-            if let Some(name) = entry.get(key).and_then(serde_json::Value::as_str) {
-                if !name.is_empty() && !models.iter().any(|model: &String| model == name) {
-                    models.push(name.to_owned());
-                }
+            if let Some(name) = entry.get(key).and_then(serde_json::Value::as_str)
+                && !name.is_empty()
+                && !models.iter().any(|model: &String| model == name)
+            {
+                models.push(name.to_owned());
             }
         }
         models.sort();
@@ -474,10 +452,7 @@ impl LlmProvider for ProviderClient {
         Capabilities {
             streaming: true,
             json_mode: true,
-            tool_calling: matches!(
-                self.profile.kind,
-                ProviderKind::OpenAiCompatible | ProviderKind::Anthropic
-            ),
+            tool_calling: true,
             embeddings: self.profile.kind == ProviderKind::OpenAiCompatible,
             context_window: None,
             is_local: self.profile.is_local,
@@ -521,8 +496,6 @@ impl LlmProvider for ProviderClient {
         if !self.profile.enabled {
             return Err(LlmError::ProviderDisabled);
         }
-        // Same security gate as chat: restricted content must never leave for a remote
-        // provider, even through the embeddings endpoint.
         if !security_level.allows_remote_provider() && !self.profile.is_local {
             return Err(LlmError::RemoteProviderBlocked);
         }
@@ -560,14 +533,10 @@ fn ensure_success(response: Response) -> Result<Response, LlmError> {
     if status.is_success() {
         Ok(response)
     } else {
-        // Drop the body unread: compatible services sometimes echo credentials in diagnostics,
-        // and a hostile endpoint could otherwise force an unbounded error-body allocation.
         Err(LlmError::HttpStatus(status.as_u16()))
     }
 }
 
-/// Decodes a non-streaming JSON response, accepting both a bare payload and the
-/// `{"success": true, "data": ...}` envelope used by Cline's API.
 async fn decode_json<T: serde::de::DeserializeOwned>(response: Response) -> Result<T, LlmError> {
     let value: serde_json::Value = response
         .json()
@@ -576,9 +545,6 @@ async fn decode_json<T: serde::de::DeserializeOwned>(response: Response) -> Resu
     serde_json::from_value(unwrap_success_envelope(value)).map_err(|_| LlmError::InvalidResponse)
 }
 
-/// Cline's gateway wraps successful responses as `{"success": true, "data": <payload>}`.
-/// Unwrap only that exact shape so ordinary payloads that happen to contain a `data` field
-/// (for example `OpenAI`'s `/models` response) are left untouched.
 fn unwrap_success_envelope(value: serde_json::Value) -> serde_json::Value {
     if value.get("success").and_then(serde_json::Value::as_bool) != Some(true) {
         return value;
@@ -590,7 +556,11 @@ fn unwrap_success_envelope(value: serde_json::Value) -> serde_json::Value {
 }
 
 async fn send_delta(sender: &Sender<ChatDelta>, delta: ChatDelta) -> Result<(), LlmError> {
-    if delta.content.is_empty() && delta.finish_reason.is_none() && delta.usage.is_none() {
+    if delta.content.is_empty()
+        && delta.finish_reason.is_none()
+        && delta.usage.is_none()
+        && delta.tool_calls.is_empty()
+    {
         return Ok(());
     }
     sender.send(delta).await.map_err(|_| LlmError::Cancelled)
@@ -602,6 +572,26 @@ async fn process_openai_event(event: &str, sender: &Sender<ChatDelta>) -> Result
     }
     let chunk: OpenAiChunk = serde_json::from_str(event).map_err(|_| LlmError::InvalidResponse)?;
     let choice = chunk.choices.into_iter().next();
+    let tool_calls = choice
+        .as_ref()
+        .map(|choice| {
+            choice
+                .delta
+                .tool_calls
+                .iter()
+                .map(|call| ToolCallDelta {
+                    index: call.index,
+                    id: call.id.clone(),
+                    name: call.function.as_ref().and_then(|f| f.name.clone()),
+                    arguments_delta: call
+                        .function
+                        .as_ref()
+                        .and_then(|f| f.arguments.clone())
+                        .unwrap_or_default(),
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     let delta = ChatDelta {
         content: choice
             .as_ref()
@@ -609,6 +599,7 @@ async fn process_openai_event(event: &str, sender: &Sender<ChatDelta>) -> Result
             .unwrap_or_default(),
         finish_reason: choice.and_then(|choice| choice.finish_reason),
         usage: chunk.usage.map(OpenAiUsage::into_usage),
+        tool_calls,
     };
     send_delta(sender, delta).await?;
     Ok(false)
@@ -633,6 +624,8 @@ async fn process_ollama_line(line: &str, sender: &Sender<ChatDelta>) -> Result<b
     Ok(done)
 }
 
+// ── Shared / OpenAI wire types ──
+
 #[derive(Serialize)]
 struct EmbeddingRequest<'a> {
     model: &'a str,
@@ -650,9 +643,114 @@ struct EmbeddingEntry {
 }
 
 #[derive(Serialize)]
+struct OpenAiTool {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    function: OpenAiToolFunction,
+}
+
+#[derive(Serialize)]
+struct OpenAiToolFunction {
+    name: String,
+    description: String,
+    parameters: serde_json::Value,
+}
+
+impl From<ToolDefinition> for OpenAiTool {
+    fn from(def: ToolDefinition) -> Self {
+        Self {
+            kind: "function",
+            function: OpenAiToolFunction {
+                name: def.name,
+                description: def.description,
+                parameters: def.parameters,
+            },
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct OpenAiWireMessage {
+    role: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_calls: Option<Vec<OpenAiWireToolCall>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<String>,
+}
+
+#[derive(Serialize)]
+struct OpenAiWireToolCall {
+    id: String,
+    #[serde(rename = "type")]
+    kind: &'static str,
+    function: OpenAiWireFunctionCall,
+}
+
+#[derive(Serialize)]
+struct OpenAiWireFunctionCall {
+    name: String,
+    arguments: String,
+}
+
+impl From<ChatMessage> for OpenAiWireMessage {
+    fn from(message: ChatMessage) -> Self {
+        match message.role {
+            ChatRole::System => Self {
+                role: "system",
+                content: Some(message.content),
+                tool_calls: None,
+                tool_call_id: None,
+            },
+            ChatRole::User => Self {
+                role: "user",
+                content: Some(message.content),
+                tool_calls: None,
+                tool_call_id: None,
+            },
+            ChatRole::Assistant => {
+                let has_tools = !message.tool_calls.is_empty();
+                let content = if has_tools && message.content.is_empty() {
+                    None
+                } else {
+                    Some(message.content)
+                };
+                let tool_calls = has_tools.then(|| {
+                    message
+                        .tool_calls
+                        .into_iter()
+                        .map(|call| OpenAiWireToolCall {
+                            id: call.id,
+                            kind: "function",
+                            function: OpenAiWireFunctionCall {
+                                name: call.name,
+                                arguments: call.arguments,
+                            },
+                        })
+                        .collect()
+                });
+                Self {
+                    role: "assistant",
+                    content,
+                    tool_calls,
+                    tool_call_id: None,
+                }
+            }
+            ChatRole::Tool => Self {
+                role: "tool",
+                content: Some(message.content),
+                tool_calls: None,
+                tool_call_id: message.tool_call_id,
+            },
+        }
+    }
+}
+
+#[derive(Serialize)]
 struct OpenAiRequest<'a> {
     model: &'a str,
-    messages: Vec<ChatMessage>,
+    messages: Vec<OpenAiWireMessage>,
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     stream_options: Option<StreamOptions>,
@@ -662,16 +760,22 @@ struct OpenAiRequest<'a> {
     max_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     response_format: Option<ResponseFormat>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Vec<OpenAiTool>>,
 }
 
 impl<'a> OpenAiRequest<'a> {
     fn new(model: &'a str, request: ChatRequest, stream: bool) -> Self {
+        let tools = (!request.tools.is_empty())
+            .then(|| request.tools.into_iter().map(OpenAiTool::from).collect());
         Self {
             model,
-            messages: request.messages,
+            messages: request
+                .messages
+                .into_iter()
+                .map(OpenAiWireMessage::from)
+                .collect(),
             stream,
-            // Without this flag the API never sends a usage chunk on the stream path, which
-            // would record zero tokens for every streaming stage.
             stream_options: stream.then_some(StreamOptions {
                 include_usage: true,
             }),
@@ -680,6 +784,7 @@ impl<'a> OpenAiRequest<'a> {
             response_format: request.json_mode.then_some(ResponseFormat {
                 kind: "json_object",
             }),
+            tools,
         }
     }
 }
@@ -709,8 +814,31 @@ struct OpenAiChoice {
 
 #[derive(Deserialize)]
 struct OpenAiMessage {
-    // `content` can be null when the finish reason is content_filter or the gateway truncates.
     content: Option<String>,
+    #[serde(default)]
+    tool_calls: Vec<OpenAiToolCall>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiToolCall {
+    id: String,
+    function: OpenAiFunctionCall,
+}
+
+#[derive(Deserialize)]
+struct OpenAiFunctionCall {
+    name: String,
+    arguments: String,
+}
+
+impl OpenAiToolCall {
+    fn into_tool_call(self) -> ToolCall {
+        ToolCall {
+            id: self.id,
+            name: self.function.name,
+            arguments: self.function.arguments,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -749,30 +877,105 @@ struct OpenAiChunkChoice {
 #[derive(Deserialize)]
 struct OpenAiChunkDelta {
     content: Option<String>,
+    #[serde(default)]
+    tool_calls: Vec<OpenAiChunkToolCall>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiChunkToolCall {
+    #[serde(default)]
+    index: usize,
+    id: Option<String>,
+    function: Option<OpenAiChunkFunction>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiChunkFunction {
+    name: Option<String>,
+    arguments: Option<String>,
+}
+
+// ── Ollama wire types ──
+
+#[derive(Serialize)]
+struct OllamaWireMessage {
+    role: &'static str,
+    content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_calls: Option<Vec<OllamaWireToolCall>>,
+}
+
+#[derive(Serialize)]
+struct OllamaWireToolCall {
+    function: OllamaWireFunction,
+}
+
+#[derive(Serialize)]
+struct OllamaWireFunction {
+    name: String,
+    arguments: serde_json::Value,
+}
+
+impl From<ChatMessage> for OllamaWireMessage {
+    fn from(message: ChatMessage) -> Self {
+        let role = match message.role {
+            ChatRole::System => "system",
+            ChatRole::User => "user",
+            ChatRole::Assistant => "assistant",
+            ChatRole::Tool => "tool",
+        };
+        let tool_calls = (!message.tool_calls.is_empty()).then(|| {
+            message
+                .tool_calls
+                .into_iter()
+                .map(|call| OllamaWireToolCall {
+                    function: OllamaWireFunction {
+                        name: call.name,
+                        arguments: serde_json::from_str(&call.arguments)
+                            .unwrap_or_else(|_| serde_json::json!({})),
+                    },
+                })
+                .collect()
+        });
+        Self {
+            role,
+            content: message.content,
+            tool_calls,
+        }
+    }
 }
 
 #[derive(Serialize)]
 struct OllamaRequest<'a> {
     model: &'a str,
-    messages: Vec<ChatMessage>,
+    messages: Vec<OllamaWireMessage>,
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     format: Option<&'static str>,
     #[serde(skip_serializing_if = "OllamaOptions::is_empty")]
     options: OllamaOptions,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Vec<OpenAiTool>>,
 }
 
 impl<'a> OllamaRequest<'a> {
     fn new(model: &'a str, request: ChatRequest, stream: bool) -> Self {
+        let tools = (!request.tools.is_empty())
+            .then(|| request.tools.into_iter().map(OpenAiTool::from).collect());
         Self {
             model,
-            messages: request.messages,
+            messages: request
+                .messages
+                .into_iter()
+                .map(OllamaWireMessage::from)
+                .collect(),
             stream,
             format: request.json_mode.then_some("json"),
             options: OllamaOptions {
                 temperature: request.temperature,
                 num_predict: request.max_tokens,
             },
+            tools,
         }
     }
 }
@@ -804,19 +1007,46 @@ struct OllamaResponse {
 impl OllamaResponse {
     fn into_chat_response(self) -> ChatResponse {
         let usage = self.usage();
+        let tool_calls = self
+            .message
+            .tool_calls
+            .into_iter()
+            .enumerate()
+            .map(|(index, call)| ToolCall {
+                id: call.id.unwrap_or_else(|| format!("ollama_call_{index}")),
+                name: call.function.name,
+                arguments: serde_json::to_string(&call.function.arguments)
+                    .unwrap_or_else(|_| "{}".to_owned()),
+            })
+            .collect();
         ChatResponse {
             content: self.message.content,
             finish_reason: self.done_reason,
             usage,
+            tool_calls,
         }
     }
 
     fn into_delta(self) -> ChatDelta {
         let usage = self.usage();
+        let tool_calls = self
+            .message
+            .tool_calls
+            .into_iter()
+            .enumerate()
+            .map(|(index, call)| ToolCallDelta {
+                index,
+                id: Some(call.id.unwrap_or_else(|| format!("ollama_call_{index}"))),
+                name: Some(call.function.name),
+                arguments_delta: serde_json::to_string(&call.function.arguments)
+                    .unwrap_or_else(|_| "{}".to_owned()),
+            })
+            .collect();
         ChatDelta {
             content: self.message.content,
             finish_reason: self.done_reason,
             usage,
+            tool_calls,
         }
     }
 
@@ -838,10 +1068,45 @@ impl OllamaResponse {
 
 #[derive(Deserialize)]
 struct OllamaMessage {
+    #[serde(default)]
     content: String,
+    #[serde(default)]
+    tool_calls: Vec<OllamaIncomingToolCall>,
 }
 
+#[derive(Deserialize)]
+struct OllamaIncomingToolCall {
+    id: Option<String>,
+    function: OllamaIncomingFunction,
+}
+
+#[derive(Deserialize)]
+struct OllamaIncomingFunction {
+    name: String,
+    #[serde(default)]
+    arguments: serde_json::Value,
+}
+
+// ── Anthropic wire types ──
+
 const ANTHROPIC_JSON_MODE_NOTE: &str = "\n只输出合法的 JSON，不要输出任何解释、前缀或前后缀文本。";
+
+#[derive(Serialize)]
+struct AnthropicTool {
+    name: String,
+    description: String,
+    input_schema: serde_json::Value,
+}
+
+impl From<ToolDefinition> for AnthropicTool {
+    fn from(def: ToolDefinition) -> Self {
+        Self {
+            name: def.name,
+            description: def.description,
+            input_schema: def.parameters,
+        }
+    }
+}
 
 #[derive(Serialize)]
 struct AnthropicRequest<'a> {
@@ -851,6 +1116,8 @@ struct AnthropicRequest<'a> {
     system: Option<String>,
     messages: Vec<AnthropicMessage>,
     stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Vec<AnthropicTool>>,
 }
 
 impl<'a> AnthropicRequest<'a> {
@@ -865,27 +1132,80 @@ impl<'a> AnthropicRequest<'a> {
         if request.json_mode {
             system.push_str(ANTHROPIC_JSON_MODE_NOTE);
         }
-        let messages = request
-            .messages
-            .into_iter()
-            .filter(|message| message.role != ChatRole::System)
-            .map(|message| AnthropicMessage {
-                role: match message.role {
-                    ChatRole::System => unreachable!("system messages were filtered out"),
-                    ChatRole::User => "user",
-                    ChatRole::Assistant => "assistant",
-                },
-                content: message.content,
-            })
-            .collect();
+        let mut messages: Vec<AnthropicMessage> = Vec::new();
+        let mut pending_tool_results: Vec<serde_json::Value> = Vec::new();
+
+        let flush_tools = |messages: &mut Vec<AnthropicMessage>,
+                           pending: &mut Vec<serde_json::Value>| {
+            if !pending.is_empty() {
+                messages.push(AnthropicMessage {
+                    role: "user",
+                    content: serde_json::Value::Array(std::mem::take(pending)),
+                });
+            }
+        };
+
+        for message in request.messages {
+            match message.role {
+                ChatRole::System => {}
+                ChatRole::Tool => {
+                    pending_tool_results.push(serde_json::json!({
+                        "type": "tool_result",
+                        "tool_use_id": message.tool_call_id.unwrap_or_default(),
+                        "content": message.content,
+                    }));
+                }
+                ChatRole::User => {
+                    flush_tools(&mut messages, &mut pending_tool_results);
+                    messages.push(AnthropicMessage {
+                        role: "user",
+                        content: serde_json::Value::String(message.content),
+                    });
+                }
+                ChatRole::Assistant => {
+                    flush_tools(&mut messages, &mut pending_tool_results);
+                    if message.tool_calls.is_empty() {
+                        messages.push(AnthropicMessage {
+                            role: "assistant",
+                            content: serde_json::Value::String(message.content),
+                        });
+                    } else {
+                        let mut blocks = Vec::new();
+                        if !message.content.is_empty() {
+                            blocks.push(serde_json::json!({
+                                "type": "text",
+                                "text": message.content,
+                            }));
+                        }
+                        for call in message.tool_calls {
+                            let input: serde_json::Value = serde_json::from_str(&call.arguments)
+                                .unwrap_or_else(|_| serde_json::json!({}));
+                            blocks.push(serde_json::json!({
+                                "type": "tool_use",
+                                "id": call.id,
+                                "name": call.name,
+                                "input": input,
+                            }));
+                        }
+                        messages.push(AnthropicMessage {
+                            role: "assistant",
+                            content: serde_json::Value::Array(blocks),
+                        });
+                    }
+                }
+            }
+        }
+        flush_tools(&mut messages, &mut pending_tool_results);
+
+        let tools = (!request.tools.is_empty())
+            .then(|| request.tools.into_iter().map(AnthropicTool::from).collect());
         Self {
             model,
-            // The Anthropic Messages API requires max_tokens and rejects sampling parameters
-            // (temperature, top_p) on current models, so neither is forwarded here.
             max_tokens: request.max_tokens.unwrap_or(8192),
             system: (!system.is_empty()).then_some(system),
             messages,
             stream,
+            tools,
         }
     }
 }
@@ -893,39 +1213,64 @@ impl<'a> AnthropicRequest<'a> {
 #[derive(Serialize)]
 struct AnthropicMessage {
     role: &'static str,
-    content: String,
+    content: serde_json::Value,
 }
 
 #[derive(Deserialize)]
 struct AnthropicResponse {
-    content: Vec<AnthropicContent>,
+    content: Vec<AnthropicContentBlock>,
     stop_reason: Option<String>,
     usage: Option<AnthropicUsage>,
 }
 
 impl AnthropicResponse {
     fn into_chat_response(self) -> ChatResponse {
+        let mut text = String::new();
+        let mut tool_calls = Vec::new();
+        for block in self.content {
+            match block.kind.as_str() {
+                "text" => {
+                    if let Some(chunk) = block.text {
+                        text.push_str(&chunk);
+                    }
+                }
+                "tool_use" => {
+                    if let (Some(id), Some(name)) = (block.id, block.name) {
+                        let arguments = serde_json::to_string(
+                            &block.input.unwrap_or_else(|| serde_json::json!({})),
+                        )
+                        .unwrap_or_else(|_| "{}".to_owned());
+                        tool_calls.push(ToolCall {
+                            id,
+                            name,
+                            arguments,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
         ChatResponse {
-            content: self
-                .content
-                .into_iter()
-                .map(|block| block.text)
-                .collect::<String>(),
+            content: text,
             finish_reason: self.stop_reason,
             usage: self.usage.map(AnthropicUsage::into_usage),
+            tool_calls,
         }
     }
 }
 
 #[derive(Deserialize)]
-struct AnthropicContent {
-    text: String,
+struct AnthropicContentBlock {
+    #[serde(rename = "type", default)]
+    kind: String,
+    text: Option<String>,
+    id: Option<String>,
+    name: Option<String>,
+    input: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
 struct AnthropicUsage {
-    // `input_tokens` only appears on the `message_start` event while `message_delta` carries
-    // just `output_tokens`, so neither field can be required.
     #[serde(default, rename = "input_tokens")]
     input: u32,
     #[serde(default, rename = "output_tokens")]
@@ -946,6 +1291,8 @@ impl AnthropicUsage {
 struct AnthropicStreamEvent {
     #[serde(rename = "type")]
     kind: String,
+    index: Option<usize>,
+    content_block: Option<AnthropicContentBlock>,
     delta: Option<AnthropicStreamDelta>,
     message: Option<AnthropicStartMessage>,
     usage: Option<AnthropicUsage>,
@@ -961,6 +1308,7 @@ struct AnthropicStreamDelta {
     #[serde(rename = "type")]
     kind: Option<String>,
     text: Option<String>,
+    partial_json: Option<String>,
     stop_reason: Option<String>,
 }
 
@@ -979,9 +1327,6 @@ async fn process_anthropic_event(
         serde_json::from_str(event).map_err(|_| LlmError::InvalidResponse)?;
     let delta = match event.kind.as_str() {
         "message_stop" => return Ok(true),
-        // The real protocol splits usage across events: `message_start` carries the prompt
-        // count, `message_delta` only the output count. Merge them so the final report is
-        // complete instead of dropping whichever side arrives last.
         "message_start" => {
             let input = event
                 .message
@@ -992,17 +1337,48 @@ async fn process_anthropic_event(
             }
             return Ok(false);
         }
+        "content_block_start" => {
+            if let Some(block) = event.content_block
+                && block.kind == "tool_use"
+            {
+                ChatDelta {
+                    content: String::new(),
+                    finish_reason: None,
+                    usage: None,
+                    tool_calls: vec![ToolCallDelta {
+                        index: event.index.unwrap_or(0),
+                        id: block.id,
+                        name: block.name,
+                        arguments_delta: String::new(),
+                    }],
+                }
+            } else {
+                return Ok(false);
+            }
+        }
         "content_block_delta" => {
-            let text = event
-                .delta
-                .as_ref()
-                .filter(|delta| delta.kind.as_deref() == Some("text_delta"))
-                .and_then(|delta| delta.text.clone())
-                .unwrap_or_default();
-            ChatDelta {
-                content: text,
-                finish_reason: None,
-                usage: None,
+            let Some(delta) = event.delta else {
+                return Ok(false);
+            };
+            match delta.kind.as_deref() {
+                Some("text_delta") => ChatDelta {
+                    content: delta.text.unwrap_or_default(),
+                    finish_reason: None,
+                    usage: None,
+                    tool_calls: Vec::new(),
+                },
+                Some("input_json_delta") => ChatDelta {
+                    content: String::new(),
+                    finish_reason: None,
+                    usage: None,
+                    tool_calls: vec![ToolCallDelta {
+                        index: event.index.unwrap_or(0),
+                        id: None,
+                        name: None,
+                        arguments_delta: delta.partial_json.unwrap_or_default(),
+                    }],
+                },
+                _ => return Ok(false),
             }
         }
         "message_delta" => {
@@ -1018,10 +1394,9 @@ async fn process_anthropic_event(
                     completion_tokens: usage.output,
                     total_tokens: prompt.saturating_add(usage.output),
                 }),
+                tool_calls: Vec::new(),
             }
         }
-        // content_block_start, content_block_stop, ping, and any future event types carry no
-        // user-visible text.
         _ => return Ok(false),
     };
     send_delta(sender, delta).await?;

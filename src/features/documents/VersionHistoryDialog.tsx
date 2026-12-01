@@ -6,10 +6,8 @@ import {
   ipcErrorMessage,
   listDocumentVersions,
   restoreDocumentVersion,
-  type RestoreVersionResult,
-  type VersionDiff,
 } from "../../lib/ipc";
-import type { DocumentVersionSummary } from "../../lib/store";
+import type { DocumentVersionSummary, RestoreVersionResult, VersionDiff } from "../../lib/types";
 
 interface VersionHistoryDialogProps {
   open: boolean;

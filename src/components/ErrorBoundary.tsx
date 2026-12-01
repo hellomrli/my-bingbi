@@ -1,6 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { ClipboardCopy, Download, RefreshCw } from "lucide-react";
-import { useWorkbenchStore } from "../store/workbench";
+import { useStudioStore } from "../store/studio";
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -46,7 +46,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   private draftJson = (): string | null => {
     try {
-      return JSON.stringify(useWorkbenchStore.getState().document, null, 2);
+      return JSON.stringify(useStudioStore.getState().document, null, 2);
     } catch {
       return null;
     }

@@ -1,16 +1,14 @@
-//! Kernel wiring for the desktop application and its IPC handlers.
+//! Kernel wiring for the Bingbi v2 desktop studio.
 
-mod clinepass;
 mod commands;
 mod dto;
 mod error;
 mod state;
 mod util;
 
-use crate::commands::kb::kb_sync_supervisor;
 use crate::state::AppState;
-use crate::util::{builtin_pack_root, ensure_user_pack_root};
-use odoc_pack::PackRegistry;
+use crate::util::{builtin_skill_root, ensure_user_skill_root};
+use odoc_skill::SkillRegistry;
 use odoc_store::{DEFAULT_SECRET_SERVICE, DocumentStore, KeyringSecretStore, LocalCrashReporter};
 use std::sync::Mutex;
 use tauri::Manager;
@@ -28,10 +26,7 @@ pub fn run() {
             );
             crash_reporter.install();
             let secrets = KeyringSecretStore::new(DEFAULT_SECRET_SERVICE)?;
-            // The updater needs a release signing key. Release builds embed the public key in
-            // tauri.conf.json (`plugins.updater.pubkey`, injected by the release pipeline via
-            // --config); register the plugin only when that key is present so dev/CI builds
-            // stay signature-free.
+
             let updater_pubkey = app
                 .config()
                 .plugins
@@ -48,108 +43,90 @@ pub fn run() {
                         .build(),
                 )?;
             }
-            let user_pack_root = DocumentStore::default_config_dir()?.join("packs");
-            ensure_user_pack_root(&user_pack_root)?;
-            let (packs, pack_issues) =
-                PackRegistry::load_with_user_root(builtin_pack_root(app)?, &user_pack_root)?;
-            let (kb_sync_generation, kb_sync_receiver) = tokio::sync::watch::channel(0_u64);
+
+            let builtin_skills = builtin_skill_root(app)?;
+            let user_skills = DocumentStore::default_config_dir()?.join("skills");
+            ensure_user_skill_root(&user_skills)?;
+            let (skills, skill_issues) =
+                SkillRegistry::load_with_roots(Some(&builtin_skills), Some(&user_skills));
+
             app.manage(AppState {
                 documents: Mutex::new(documents),
                 secrets: Box::new(secrets),
                 crash_reporter,
-                kb_sync_generation,
-                user_pack_root,
-                pack_issues: pack_issues
-                    .into_iter()
-                    .map(|issue| issue.to_string())
-                    .collect(),
+                skills: Mutex::new(skills),
+                skill_issues: Mutex::new(skill_issues),
+                builtin_skill_root: builtin_skills,
+                user_skill_root: user_skills,
             });
-            app.manage(packs);
-            tauri::async_runtime::spawn(kb_sync_supervisor(app.handle().clone(), kb_sync_receiver));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            // Document & Markdown sync
             commands::document::create_empty_document,
             commands::document::backend_version,
-            commands::config::list_pack_summaries,
-            commands::config::list_templates,
-            clinepass::clinepass_overview,
-            clinepass::clinepass_open_subscription,
-            commands::config::user_pack_root,
-            commands::config::pack_load_issues,
-            commands::config::list_crash_events,
-            commands::config::clear_crash_events,
-            commands::update::check_for_update,
-            commands::update::apply_update,
+            commands::document::apply_markdown_to_document,
+            commands::document::odoc_to_markdown_text,
             commands::document::save_document,
             commands::document::load_document,
             commands::document::list_documents,
-            commands::document::list_sessions,
-            commands::document::list_stage_runs,
             commands::document::delete_document,
             commands::document::list_document_versions,
             commands::document::load_document_version,
             commands::document::restore_document_version,
             commands::document::diff_document_versions,
+            commands::document::import_docx,
+            commands::document::extract_reference_text,
+            commands::document::read_dropped_reference,
+            // Conversational writing agent
+            commands::engine::agent_send,
+            commands::engine::load_conversation,
+            commands::engine::clear_conversation,
+            // Non-blocking checkup
+            commands::lint::checkup_document_now,
+            commands::lint::checkup_markdown_now,
+            // Skills management
+            commands::config::list_skills,
+            commands::config::user_skill_root,
+            commands::config::skill_load_issues,
+            commands::config::import_skill_dir,
+            commands::config::remove_user_skill,
+            commands::config::reload_skills,
+            commands::config::open_skills_folder,
+            commands::config::pick_directory,
+            commands::config::open_reference_folder,
+            // Config, providers & secrets
             commands::config::load_app_config,
             commands::config::save_app_config,
-            commands::config::load_kb_config,
-            commands::config::save_kb_config,
-            commands::config::set_kb_fns_token,
-            commands::config::has_kb_fns_token,
-            commands::config::delete_kb_fns_token,
-            commands::config::set_kb_fns_ws_token,
-            commands::config::has_kb_fns_ws_token,
-            commands::config::delete_kb_fns_ws_token,
-            commands::config::set_kb_mcp_token,
-            commands::config::has_kb_mcp_token,
-            commands::config::delete_kb_mcp_token,
-            commands::kb::kb_search,
-            commands::kb::kb_get,
-            commands::kb::kb_index_state,
-            commands::kb::kb_rebuild_index,
-            commands::kb::kb_clear_index,
-            commands::kb::kb_create_local_vault,
-            commands::kb::kb_create_note,
-            commands::kb::kb_sync_once,
-            commands::kb::archive_document_to_kb,
             commands::config::list_provider_profiles,
             commands::config::save_provider_profile,
             commands::config::set_provider_secret,
             commands::config::has_provider_secret,
             commands::config::delete_provider_secret,
+            commands::config::list_crash_events,
+            commands::config::clear_crash_events,
             commands::model::test_provider_connection,
             commands::model::list_provider_models,
-            commands::model::chat_with_provider,
-            commands::model::chat_stream_with_provider,
-            commands::engine::draft_start,
-            commands::engine::rerun_stage,
-            commands::engine::review_start,
-            commands::lint::lint_document_now,
-            commands::lint::fact_check_document_now,
+            // Export (GB/T 9704 DOCX / Template / Typst PDF)
             commands::export::export_docx,
-            commands::document::import_docx,
-            commands::document::extract_docx_text,
-            commands::document::extract_reference_text,
-            commands::document::read_dropped_reference,
             commands::export::export_pdf,
             commands::export::export_capabilities,
             commands::export::save_docx_template,
             commands::export::delete_docx_template,
+            // Self update
+            commands::update::check_for_update,
+            commands::update::apply_update,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build the Bingbi desktop application")
         .run(|app, event| {
-            // Route native Quit (including Cmd+Q) through the same frontend close/save guard.
-            // Explicit restart exit codes are issued only by the guarded updater flow.
             if let tauri::RunEvent::ExitRequested {
                 api, code: None, ..
             } = event
+                && let Some(window) = app.get_webview_window("main")
             {
-                if let Some(window) = app.get_webview_window("main") {
-                    api.prevent_exit();
-                    let _ = window.close();
-                }
+                api.prevent_exit();
+                let _ = window.close();
             }
         });
 }

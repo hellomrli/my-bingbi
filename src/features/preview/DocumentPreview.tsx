@@ -1,22 +1,27 @@
 import type { ReactNode } from "react";
-import type { Block } from "../../lib/odoc";
 import { createHeadingCounters, formatHeading } from "../../lib/headingNumbering";
-import { markUnverifiedSegments } from "../../lib/lint";
-import { useWorkbenchStore } from "../../store/workbench";
+import type { Block } from "../../lib/types";
+import { useStudioStore } from "../../store/studio";
 
-/** Wraps every unverified fact token in a red mark; plain text otherwise. */
-function renderMarked(text: string, tokens: string[] | undefined): ReactNode {
-  if (!tokens || tokens.length === 0) return text;
-  return markUnverifiedSegments(text, tokens).map((segment, index) =>
-    segment.unverified ? (
-      <mark className="fact-unverified" key={index}>{segment.text}</mark>
+const PLACEHOLDER_SPLIT_RE = /(【(?:待补[：:][^】]*|示意[·・]待核[^】]*|待核对原文[^】]*)】)/g;
+
+/** Highlights unfilled `【待补：...】` placeholders softly on the A4 preview sheet. */
+function renderMarked(text: string): ReactNode {
+  if (!text.includes("【")) return text;
+  const parts = text.split(PLACEHOLDER_SPLIT_RE);
+  if (parts.length === 1) return text;
+  return parts.map((segment, index) =>
+    index % 2 === 1 ? (
+      <mark className="fact-unverified" key={index} title="待补充或核实内容">
+        {segment}
+      </mark>
     ) : (
-      segment.text
+      segment
     ),
   );
 }
 
-function renderBlocks(blocks: Block[], tokens: Record<string, string[]>) {
+function renderBlocks(blocks: Block[]) {
   const counters = createHeadingCounters();
 
   return blocks.map((block) => {
@@ -24,15 +29,19 @@ function renderBlocks(blocks: Block[], tokens: Record<string, string[]>) {
       const content = formatHeading(block.content || "未填写标题", block.level, counters);
       return (
         <p className={`official-heading ${block.level}`} id={`preview-${block.id}`} key={block.id}>
-          {renderMarked(content, tokens[block.id])}
+          {renderMarked(content)}
         </p>
       );
     }
 
     if (block.type === "paragraph" || block.type === "quote") {
       return (
-        <p className={block.type === "quote" ? "official-paragraph quote" : "official-paragraph"} id={`preview-${block.id}`} key={block.id}>
-          {renderMarked(block.content || "（空段落）", tokens[block.id])}
+        <p
+          className={block.type === "quote" ? "official-paragraph quote" : "official-paragraph"}
+          id={`preview-${block.id}`}
+          key={block.id}
+        >
+          {renderMarked(block.content || "（空段落）")}
         </p>
       );
     }
@@ -41,7 +50,7 @@ function renderBlocks(blocks: Block[], tokens: Record<string, string[]>) {
       return (
         <ol className={block.style === "unordered" ? "official-list unordered" : "official-list"} key={block.id}>
           {block.items.map((item) => (
-            <li key={item.id}>{renderMarked(item.content, tokens[block.id])}</li>
+            <li key={item.id}>{renderMarked(item.content)}</li>
           ))}
         </ol>
       );
@@ -53,7 +62,7 @@ function renderBlocks(blocks: Block[], tokens: Record<string, string[]>) {
           {block.rows.map((row) => (
             <tr key={row.id}>
               {row.cells.map((cell) => (
-                <td key={cell.id}>{renderMarked(cell.content, tokens[block.id])}</td>
+                <td key={cell.id}>{renderMarked(cell.content)}</td>
               ))}
             </tr>
           ))}
@@ -64,9 +73,8 @@ function renderBlocks(blocks: Block[], tokens: Record<string, string[]>) {
 }
 
 export function DocumentPreview() {
-  const document = useWorkbenchStore((state) => state.document);
-  const showGrid = useWorkbenchStore((state) => state.showGrid);
-  const unverifiedTokens = useWorkbenchStore((state) => state.unverifiedTokens);
+  const document = useStudioStore((state) => state.document);
+  const showGrid = useStudioStore((state) => state.showGrid);
   const header = document.header;
   const body = document.body;
   const footer = document.footer;
@@ -79,21 +87,21 @@ export function DocumentPreview() {
             <header className="official-header">
               <div className="authority-mark">{header.issuingAuthorityMark || "发文机关文件"}</div>
               <div className="header-meta">
-                <span>{header.documentNumber ? renderMarked(header.documentNumber, unverifiedTokens[header.id]) : "机关代字〔年份〕序号"}</span>
+                <span>{header.documentNumber ? renderMarked(header.documentNumber) : "机关代字〔年份〕序号"}</span>
                 {header.signer && <span>签发人：{header.signer}</span>}
               </div>
               <div className="red-rule" />
             </header>
           )}
 
-          <h1 className="official-title">{renderMarked(body.title.text || "未命名公文", unverifiedTokens[body.title.id])}</h1>
+          <h1 className="official-title">{renderMarked(body.title.text || "未命名公文")}</h1>
           {body.mainRecipients.length > 0 && <p className="official-recipient">{body.mainRecipients.join("、")}：</p>}
-          <div className="official-content">{renderBlocks(body.blocks, unverifiedTokens)}</div>
+          <div className="official-content">{renderBlocks(body.blocks)}</div>
 
           {(body.signer || body.date) && (
             <div className="official-signoff">
               {body.signer && <div>{body.signer.authority}</div>}
-              {body.date && <div>{renderMarked(body.date.value, unverifiedTokens[body.date.id])}</div>}
+              {body.date && <div>{renderMarked(body.date.value)}</div>}
             </div>
           )}
 

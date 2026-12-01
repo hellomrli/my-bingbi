@@ -1,35 +1,29 @@
-//! DOCX and PDF export, export capabilities, and template management.
+//! Non-blocking DOCX and PDF export and template management.
 
 use crate::dto::{DocxExportResult, ExportCapabilities, PdfExportResult};
 use crate::error::{
     IpcError, map_export_error, map_pdf_error, map_store_error, map_template_error,
 };
 use crate::state::AppState;
-use crate::util::{active_packs, ensure_exportable, export_style, lock_documents};
+use crate::util::{export_style, lock_documents};
 use odoc_export::{
     Gb9704Style, discover_system_fonts, odoc_to_typst, print_html, render_typst_pdf,
     resolve_font_path, validate_docx_template, write_docx_with_style, write_docx_with_template,
 };
-use odoc_pack::PackRegistry;
 use std::path::PathBuf;
 use tauri::State;
 
-/// Exports the current stored ODoc after a fresh kernel lint and fact check.
-///
-/// The frontend sends only an identifier.  Reading the document and its security-sensitive
-/// facts here prevents a stale or browser-modified payload from bypassing export checks.
+/// Exports the stored ODoc to DOCX using either a configured institution template or strict
+/// GB/T 9704-2012 layout. Never blocks export on placeholder or metric hints.
 #[tauri::command(async)]
 pub(crate) fn export_docx(
     state: State<'_, AppState>,
-    packs: State<'_, PackRegistry>,
     document_id: String,
 ) -> Result<DocxExportResult, IpcError> {
-    let packs = active_packs(&state, &packs)?;
     let document = lock_documents(&state)?
         .get_document(&document_id)
         .map_err(map_store_error)?;
-    ensure_exportable(&document, &packs)?;
-    let style = export_style(&state, &packs)?;
+    let style = export_style(&state)?;
     let template = lock_documents(&state)?
         .get_setting::<Vec<u8>>("export.docx_template")
         .map_err(map_store_error)?;
@@ -64,20 +58,12 @@ pub(crate) fn export_docx(
 #[tauri::command(async)]
 pub(crate) fn export_pdf(
     state: State<'_, AppState>,
-    packs: State<'_, PackRegistry>,
     document_id: String,
 ) -> Result<PdfExportResult, IpcError> {
-    let packs = active_packs(&state, &packs)?;
     let document = lock_documents(&state)?
         .get_document(&document_id)
         .map_err(map_store_error)?;
-    ensure_exportable(&document, &packs)?;
-    let style = export_style(&state, &packs)?;
-
-    // Zero-dependency PDF: render the document through the embedded Typst
-    // engine using fonts discovered on the host system. When no usable CJK
-    // font is available, fall back to the browser print preview (which does not
-    // depend on any external binary either).
+    let style = export_style(&state)?;
     let fonts = typst_fonts(&style);
     if fonts.is_empty() {
         return Ok(PdfExportResult::PrintPreview {
@@ -89,9 +75,6 @@ pub(crate) fn export_pdf(
     Ok(PdfExportResult::Pdf { bytes })
 }
 
-/// Maps every distinct font family referenced by `style` to a discovered font
-/// file on the host system. Families that cannot be resolved fall back to the
-/// CJK serif font; an empty result means no usable font exists at all.
 fn typst_fonts(style: &Gb9704Style) -> Vec<(String, PathBuf)> {
     let system_fonts = discover_system_fonts();
     let families = [

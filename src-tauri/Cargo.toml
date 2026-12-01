@@ -1,7 +1,7 @@
 [package]
 name = "my-bingbi"
-version = "1.1.11"
-description = "A local-first Chinese official document writing workbench"
+version = "2.0.0"
+description = "SKILL.md-driven Chinese official document writing studio with GB/T 9704 export"
 authors = ["my-bingbi contributors"]
 edition = "2024"
 rust-version = "1.85"
@@ -16,26 +16,34 @@ tauri-build = { version = "2.5", features = [] }
 [dependencies]
 odoc-engine = { path = "crates/odoc-engine" }
 odoc-export = { path = "crates/odoc-export" }
-odoc-kb = { path = "crates/odoc-kb" }
-odoc-llm = { path = "crates/odoc-llm" }
 odoc-lint = { path = "crates/odoc-lint" }
+odoc-llm = { path = "crates/odoc-llm" }
 odoc-model = { path = "crates/odoc-model" }
-odoc-pack = { path = "crates/odoc-pack" }
+odoc-skill = { path = "crates/odoc-skill" }
 odoc-store = { path = "crates/odoc-store" }
 encoding_rs = "0.8"
+open = "5"
+rfd = "0.15"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-open = "5"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tauri = { version = "2.9", features = [] }
 tauri-plugin-updater = "2"
 tokio = { version = "1.43", features = ["sync", "time"] }
+uuid = { version = "1.16", features = ["v4"] }
 
 [dev-dependencies]
 tempfile = "3.15"
 
 [workspace]
-members = ["crates/odoc-engine", "crates/odoc-export", "crates/odoc-kb", "crates/odoc-llm", "crates/odoc-lint", "crates/odoc-model", "crates/odoc-pack", "crates/odoc-store"]
+members = [
+    "crates/odoc-engine",
+    "crates/odoc-export",
+    "crates/odoc-lint",
+    "crates/odoc-llm",
+    "crates/odoc-model",
+    "crates/odoc-skill",
+    "crates/odoc-store",
+]
 resolver = "2"
 
 [workspace.lints.rust]

@@ -1,63 +1,32 @@
 //! Request and response payloads serialized across the IPC boundary.
 
-use odoc_model::{DocumentType, ODoc, SecurityLevel};
+use odoc_engine::{ConversationMessage, ReferenceAttachment, WritingMode};
+use odoc_model::ODoc;
 use odoc_store::SaveDocumentResult;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct DraftStartRequest {
-    pub(crate) document_id: String,
-    pub(crate) material: String,
-    /// Highest classification carried by the manually attached material.
-    #[serde(default)]
-    pub(crate) material_security_level: Option<SecurityLevel>,
-    pub(crate) provider_id: String,
-    pub(crate) confirmed_doc_type: Option<DocumentType>,
-    /// Reference text for imitate mode; its presence selects the imitate pipeline.
-    #[serde(default)]
-    pub(crate) model_text: Option<String>,
-    /// Knowledge-pack template variant, e.g. `notice-meeting`; absent means the per-type default.
-    #[serde(default)]
-    pub(crate) template_id: Option<String>,
-    /// Polish mode rewrites the supplied material in place.
-    #[serde(default)]
-    pub(crate) polish: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ReviewStartRequest {
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentSendRequest {
     pub(crate) document_id: String,
     pub(crate) provider_id: String,
-    /// Optional reviewer focus, e.g. 只看格式.
+    pub(crate) message: String,
     #[serde(default)]
-    pub(crate) focus: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct RerunStageRequest {
-    pub(crate) session_id: String,
-    pub(crate) stage_id: String,
+    pub(crate) current_markdown: Option<String>,
+    #[serde(default)]
+    pub(crate) declared_genre: Option<String>,
+    #[serde(default)]
+    pub(crate) references: Vec<ReferenceAttachment>,
+    #[serde(default)]
+    pub(crate) writing_mode: Option<WritingMode>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct KbIndexProgress {
-    pub(crate) status: String,
-    pub(crate) processed: u32,
-    pub(crate) total: u32,
-    pub(crate) path: Option<String>,
-    pub(crate) message: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ArchiveResult {
-    pub(crate) path: String,
-    pub(crate) vault: String,
-    pub(crate) overwritten: bool,
+pub(crate) struct LoadedConversationPayload {
+    pub(crate) document_id: String,
+    pub(crate) declared_genre: Option<String>,
+    pub(crate) messages: Vec<ConversationMessage>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -109,7 +78,6 @@ pub(crate) struct UpdateCheckResult {
     pub(crate) installed: bool,
 }
 
-/// Extracted text and original file name for a file dropped onto the native window.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DroppedReference {

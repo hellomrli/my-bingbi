@@ -125,15 +125,6 @@ impl ProviderProfile {
 pub fn builtin_provider_profiles() -> Vec<ProviderProfile> {
     vec![
         ProviderProfile {
-            id: "openai-compatible".to_owned(),
-            kind: ProviderKind::OpenAiCompatible,
-            display_name: "OpenAI 兼容".to_owned(),
-            base_url: "https://api.openai.com".to_owned(),
-            model: "gpt-4.1-mini".to_owned(),
-            enabled: true,
-            is_local: false,
-        },
-        ProviderProfile {
             id: "deepseek".to_owned(),
             kind: ProviderKind::OpenAiCompatible,
             display_name: "DeepSeek".to_owned(),
@@ -143,27 +134,27 @@ pub fn builtin_provider_profiles() -> Vec<ProviderProfile> {
             is_local: false,
         },
         ProviderProfile {
-            id: "anthropic".to_owned(),
-            kind: ProviderKind::Anthropic,
-            display_name: "Claude (Anthropic)".to_owned(),
-            base_url: "https://api.anthropic.com".to_owned(),
-            model: "claude-opus-5".to_owned(),
+            id: "openai-compatible".to_owned(),
+            kind: ProviderKind::OpenAiCompatible,
+            display_name: "OpenAI 兼容".to_owned(),
+            base_url: "https://api.openai.com".to_owned(),
+            model: "gpt-4.1-mini".to_owned(),
             enabled: true,
             is_local: false,
         },
         ProviderProfile {
-            id: "cline-pass".to_owned(),
-            kind: ProviderKind::OpenAiCompatible,
-            display_name: "Cline Pass".to_owned(),
-            base_url: "https://api.cline.bot/api/v1".to_owned(),
-            model: "cline-pass/deepseek-v4.1-flash".to_owned(),
-            enabled: false,
+            id: "anthropic".to_owned(),
+            kind: ProviderKind::Anthropic,
+            display_name: "Claude (Anthropic)".to_owned(),
+            base_url: "https://api.anthropic.com".to_owned(),
+            model: "claude-sonnet-4-5".to_owned(),
+            enabled: true,
             is_local: false,
         },
         ProviderProfile {
             id: "ollama".to_owned(),
             kind: ProviderKind::Ollama,
-            display_name: "Ollama".to_owned(),
+            display_name: "Ollama 本地".to_owned(),
             base_url: "http://127.0.0.1:11434".to_owned(),
             model: "qwen3:8b".to_owned(),
             enabled: true,
@@ -179,6 +170,39 @@ pub enum ChatRole {
     System,
     User,
     Assistant,
+    Tool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct ToolDefinition {
+    pub name: String,
+    pub description: String,
+    #[ts(type = "Record<string, unknown>")]
+    pub parameters: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct ToolCallDelta {
+    pub index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub arguments_delta: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -186,7 +210,70 @@ pub enum ChatRole {
 #[ts(rename_all = "camelCase")]
 pub struct ChatMessage {
     pub role: ChatRole,
+    #[serde(default)]
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCall>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl ChatMessage {
+    pub fn system(content: impl Into<String>) -> Self {
+        Self {
+            role: ChatRole::System,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            name: None,
+        }
+    }
+
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: ChatRole::User,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            name: None,
+        }
+    }
+
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self {
+            role: ChatRole::Assistant,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            name: None,
+        }
+    }
+
+    pub fn assistant_with_tools(content: impl Into<String>, tool_calls: Vec<ToolCall>) -> Self {
+        Self {
+            role: ChatRole::Assistant,
+            content: content.into(),
+            tool_calls,
+            tool_call_id: None,
+            name: None,
+        }
+    }
+
+    pub fn tool_result(
+        tool_call_id: impl Into<String>,
+        name: impl Into<String>,
+        content: impl Into<String>,
+    ) -> Self {
+        Self {
+            role: ChatRole::Tool,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: Some(tool_call_id.into()),
+            name: Some(name.into()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -198,6 +285,8 @@ pub struct ChatRequest {
     pub max_tokens: Option<u32>,
     pub json_mode: bool,
     pub security_level: SecurityLevel,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ToolDefinition>,
 }
 
 impl ChatRequest {
@@ -208,17 +297,29 @@ impl ChatRequest {
     /// Returns [`LlmError::InvalidRequest`] for empty or oversized input and invalid numeric
     /// parameters.
     pub fn validate(&self) -> Result<(), LlmError> {
+        let invalid_message = self.messages.iter().any(|message| match message.role {
+            ChatRole::Assistant => message.content.is_empty() && message.tool_calls.is_empty(),
+            ChatRole::Tool => message
+                .tool_call_id
+                .as_deref()
+                .is_none_or(|id| id.trim().is_empty()),
+            ChatRole::System | ChatRole::User => message.content.is_empty(),
+        });
+        let total_bytes: usize = self
+            .messages
+            .iter()
+            .map(|message| {
+                message.content.len()
+                    + message
+                        .tool_calls
+                        .iter()
+                        .map(|call| call.name.len() + call.arguments.len())
+                        .sum::<usize>()
+            })
+            .sum();
         if self.messages.is_empty()
-            || self
-                .messages
-                .iter()
-                .any(|message| message.content.is_empty())
-            || self
-                .messages
-                .iter()
-                .map(|message| message.content.len())
-                .sum::<usize>()
-                > MAX_CHAT_BYTES
+            || invalid_message
+            || total_bytes > MAX_CHAT_BYTES
             || self.max_tokens == Some(0)
             || self
                 .temperature
@@ -246,6 +347,8 @@ pub struct ChatResponse {
     pub content: String,
     pub finish_reason: Option<String>,
     pub usage: Option<TokenUsage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCall>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -255,6 +358,8 @@ pub struct ChatDelta {
     pub content: String,
     pub finish_reason: Option<String>,
     pub usage: Option<TokenUsage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCallDelta>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -403,17 +508,36 @@ mod tests {
     }
 
     #[test]
-    fn chat_request_validation_rejects_invalid_sampling() {
-        let request = ChatRequest {
-            messages: vec![ChatMessage {
-                role: ChatRole::User,
-                content: "hello".to_owned(),
-            }],
+    fn chat_request_validation_accepts_tool_roundtrip_and_rejects_invalid_sampling() {
+        let valid = ChatRequest {
+            messages: vec![
+                ChatMessage::user("写报告"),
+                ChatMessage::assistant_with_tools(
+                    "",
+                    vec![ToolCall {
+                        id: "call_1".to_owned(),
+                        name: "read_skill_file".to_owned(),
+                        arguments: r#"{"path":"SKILL.md"}"#.to_owned(),
+                    }],
+                ),
+                ChatMessage::tool_result("call_1", "read_skill_file", "content"),
+            ],
+            temperature: Some(0.2),
+            max_tokens: None,
+            json_mode: false,
+            security_level: SecurityLevel::Internal,
+            tools: Vec::new(),
+        };
+        assert!(valid.validate().is_ok());
+
+        let invalid = ChatRequest {
+            messages: vec![ChatMessage::user("hello")],
             temperature: Some(f32::NAN),
             max_tokens: None,
             json_mode: false,
             security_level: SecurityLevel::Internal,
+            tools: Vec::new(),
         };
-        assert_eq!(request.validate(), Err(LlmError::InvalidRequest));
+        assert_eq!(invalid.validate(), Err(LlmError::InvalidRequest));
     }
 }

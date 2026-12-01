@@ -1,50 +1,50 @@
-# 秉笔 · my-bingbi
+# 秉笔 2.0 · my-bingbi
 
-秉笔为中文公文写作者提供桌面工作台，将参考材料、可选知识库和模型连接到起草、审核及 DOCX/PDF 排版流程。
+**说出需求就能写文的中文公文写作台**——原生兼容 `SKILL.md` 写作技能（开箱兼容 [lieflat-gongwen](https://github.com/larashero3-dotcom/lieflat-gongwen)），内置法定公文规范、本机参考资料目录按需检索与 GB/T 9704-2012 Word / PDF 一键排版导出。
 
-[![CI](https://github.com/hellomrli/my-bingbi/actions/workflows/ci.yml/badge.svg)](https://github.com/hellomrli/my-bingbi/actions/workflows/ci.yml)
-[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+## 2.0 核心特性
 
-## 安装并起草第一份文档
+- **双栏对话式写作**：去掉多步表单与 10 步刚性流水线。在左侧提出需求、拖入参考材料（PDF / OFD / DOC / DOCX / XLSX / WPS / TXT / MD），右侧实时成稿、整篇连续编辑与红头预览。
+- **两种写作节奏一键切换**：
+  - **先出骨架**（默认，贴合 `lieflat-gongwen`）：先给标题与分层骨架，点击「确认骨架，开始成稿」再展开正文；
+  - **直接成稿**：提完需求一步出全文，不满意继续对话改稿。
+- **原生兼容 Agent Skills（`SKILL.md`）**：
+  - 由 Rust `odoc-skill` 直接发现并渐进式按需读取任意 `SKILL.md` 技能目录（支持中文路径、按章节切片、防路径穿越安全沙箱）；
+  - 内置 `skills/statutory-gongwen` 覆盖法定公文（通知、请示、报告、批复、函、纪要、决定）；
+  - 在 **设置 → 技能与参考** 点击 **选择文件夹导入** 即可一键导入本机 `lieflat-gongwen` 目录并立即生效。
+- **本机参考资料目录按需检索**：
+  - 无需配置 Obsidian / FNS / MCP 等重型知识库，直接在设置中挂载一个或多个本机资料文件夹，Agent 写稿时可按关键词只读检索并分段查阅其中的 Word / PDF / OFD / Excel / WPS / Markdown 材料。
+- **零依赖原生体检，永不阻断导出**：
+  - Rust 原生内置等价于 `lieflat-gongwen/scripts/check_params.py` 的参数体检引擎（硬冲突、12 项语料区间仪表盘、重心分布、标点修辞、避坑词与错别字）；
+  - 使用 `【待补：xx】` / `【示意·待核】` / `【待核对原文】` 占位并支持顶部一键跳转填空，导出前仅温和提醒，永不锁死导出。
+- **GB/T 9704 排版导出与本地保密**：
+  - `odoc-export` 纯 Rust 生成标准 GB/T 9704-2012 `.docx`、套打本单位机关红头 Word 模板、内置 Typst PDF 渲染；
+  - 保留本地 Ollama 密级隔离与系统密钥链（Keyring）凭据保护。
 
-从 [Releases](https://github.com/hellomrli/my-bingbi/releases) 下载 Windows x64 安装器或 Linux amd64 `.deb` / AppImage。Debian/Ubuntu 在下载目录安装：
+## 如何接入 `lieflat-gongwen`
+
+1. 将 [lieflat-gongwen](https://github.com/larashero3-dotcom/lieflat-gongwen) 下载或克隆到本机任意目录（注意其非商用许可 `PolyForm Noncommercial 1.0.0`，商业用途请向原作者购买授权）。
+2. 打开秉笔 → 点击右上角 **设置 → 技能与参考**。
+3. 点击 **选择文件夹导入**，选中本机 `lieflat-gongwen` 目录（或直接粘贴路径导入）。
+4. 回到写作台直接提需求即可，Agent 会自动按需读取 `SKILL.md`、`参数卡.md`、对应文种结构模板与范文。
+
+## 延伸文档
+
+- [系统架构说明](docs/architecture.md)
+- [写作技能（SKILL.md）与本地参考目录指南](docs/skills.md)
+
+## 本地开发
 
 ```bash
-sudo apt install ./my-bingbi_*_amd64.deb
+# 安装前端依赖并检查
+npm install
+npm run check
+npm run build
+
+# 运行 Rust 后端全量测试
+cd src-tauri
+cargo test --workspace
+
+# 启动 Tauri 桌面应用
+npm run tauri dev
 ```
-
-1. 打开秉笔，在首次引导或设置中配置模型服务；可用自己的云端服务或本地 Ollama。
-2. 在写作台写明任务、对象、已知事实和时限，按需上传参考材料。
-3. 点击“开始写作”，生成后检查正文、事实台账和质检结果。
-4. 修正未核实的数字、日期和文号，再导出 DOCX、PDF 或打印。
-
-知识库可选，没有 Obsidian 也可以起草。云端模型会接收本次提交的材料和引用片段；需本地处理时选择本地模型并核对设置。
-
-![秉笔桌面写作台与文档预览](docs/assets/workbench-desktop.png)
-
-## 写作和审核能力
-
-- 起草、仿写、语义审核及单段改写，支持预览后应用和版本恢复。
-- 结构化事实台账及规则质检；检测到的错误可阻断导出，仍需要人工复核。
-- GB/T 9704-2012 的版面与格式规则，支持机关 Word 模板和内置 Typst PDF 导出。
-- 本地 Markdown Vault、FNS 或 MCP 知识库接入，以及可启用或停用的声明式知识包。
-- 按流水线阶段选择模型服务，记录 token 消耗，提供可选 Cline Pass 面板。
-- 本机 SQLite 保存文档，凭据使用系统 Keyring，安装包更新使用签名验证。
-
-排版规则和事实回查是辅助检查，不能保证所有文字、依据或法规要求已自动核实。字体、模板和最终页数需检查导出结果。
-
-## 查阅使用和开发文档
-
-- [文档入口](docs/index.md)
-- [写作、改写与模板](docs/writing.md)
-- [模型服务与 Cline Pass](docs/models.md)
-- [建立和连接知识库](docs/knowledge-base.md)
-- [质检、事实回查和导出](docs/exporting.md)
-- [排错与在线更新](docs/maintenance.md)
-- [本地开发](docs/development.md) · [架构](docs/architecture.md)
-
-## 反馈、来源与许可证
-
-问题请提交 [Issue](https://github.com/hellomrli/my-bingbi/issues)，提供版本、系统和脱敏诊断。贡献方式见 [CONTRIBUTING.md](CONTRIBUTING.md)，漏洞报告见 [SECURITY.md](SECURITY.md)。
-
-采用 [MIT License](LICENSE)。公文知识包的上游来源、授权和方法转换记录见 [来源说明](docs/attribution.md)，各包保留自己的第三方声明。

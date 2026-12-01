@@ -6,8 +6,7 @@ import tseslint from "typescript-eslint";
 
 export default tseslint.config(
   {
-    // Generated bindings are owned by the Rust exporters; build output and vendored deps are not ours.
-    ignores: ["dist", "node_modules", "src-tauri", "playwright-report", "test-results"],
+    ignores: ["dist", "node_modules", "src-tauri"],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
@@ -38,8 +37,8 @@ export default tseslint.config(
     },
   },
   {
-    // Config files and Playwright specs run in Node, not the browser.
-    files: ["*.config.ts", "tests/**/*.ts"],
+    // Vite / Vitest config files run in Node, not the browser.
+    files: ["*.config.ts"],
     languageOptions: { globals: { ...globals.node } },
     rules: { "no-console": "off" },
   },

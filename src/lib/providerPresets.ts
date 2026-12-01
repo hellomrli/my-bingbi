@@ -1,4 +1,4 @@
-import type { ProviderKind, ProviderProfileInput } from "./llm";
+import type { ProviderKind, ProviderProfileInput } from "./types";
 
 export interface ProviderPreset {
   id: string;

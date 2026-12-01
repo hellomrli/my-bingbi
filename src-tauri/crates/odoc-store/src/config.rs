@@ -1,5 +1,4 @@
 use crate::{DocumentStore, StoreError};
-use odoc_kb::KbConfig;
 use rusqlite::{OptionalExtension, params};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -8,7 +7,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ts_rs::TS;
 
 const APP_CONFIG_KEY: &str = "app.config";
-const KB_CONFIG_KEY: &str = "knowledge-base.config";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -28,31 +26,54 @@ pub enum AppTheme {
     reason = "settings record mirroring independent user toggles, not a state machine"
 )]
 pub struct AppConfig {
+    #[serde(default = "default_schema_version")]
     pub schema_version: u32,
+    #[serde(default)]
     pub theme: AppTheme,
+    #[serde(default = "default_true")]
     pub autosave_enabled: bool,
+    /// `"outline_first"` or `"direct"`.
+    #[serde(default = "default_writing_mode")]
+    pub writing_mode: String,
+    #[serde(default)]
     pub font_mappings: BTreeMap<String, String>,
     #[serde(default)]
-    pub first_run_completed: bool,
+    pub active_skill_ids: Vec<String>,
     #[serde(default)]
+    pub reference_folders: Vec<String>,
+    #[serde(default)]
+    pub allow_skill_scripts: bool,
+    #[serde(default = "default_true")]
     pub auto_update_enabled: bool,
     #[serde(default)]
     pub crash_reporting_enabled: bool,
-    #[serde(default)]
-    pub active_pack_ids: Vec<String>,
+}
+
+const fn default_schema_version() -> u32 {
+    2
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+fn default_writing_mode() -> String {
+    "outline_first".to_owned()
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            schema_version: 1,
+            schema_version: 2,
             theme: AppTheme::System,
             autosave_enabled: true,
+            writing_mode: default_writing_mode(),
             font_mappings: BTreeMap::new(),
-            first_run_completed: false,
+            active_skill_ids: Vec::new(),
+            reference_folders: Vec::new(),
+            allow_skill_scripts: false,
             auto_update_enabled: true,
             crash_reporting_enabled: false,
-            active_pack_ids: Vec::new(),
         }
     }
 }
@@ -74,28 +95,6 @@ impl DocumentStore {
     /// Returns an error when serialization or the `SQLite` upsert fails.
     pub fn save_app_config(&self, config: &AppConfig) -> Result<(), StoreError> {
         self.set_setting(APP_CONFIG_KEY, config)
-    }
-
-    /// Loads non-sensitive knowledge-base settings, defaulting to a disabled FNS profile.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the settings table cannot be read or contains incompatible JSON.
-    pub fn kb_config(&self) -> Result<KbConfig, StoreError> {
-        Ok(self.get_setting(KB_CONFIG_KEY)?.unwrap_or_default())
-    }
-
-    /// Validates, normalizes and stores knowledge-base metadata without credentials.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for invalid provider metadata, serialization, or a failed `SQLite` write.
-    pub fn save_kb_config(&self, config: KbConfig) -> Result<KbConfig, StoreError> {
-        let normalized = config
-            .normalized()
-            .map_err(|_| StoreError::InvalidKnowledgeBaseConfiguration)?;
-        self.set_setting(KB_CONFIG_KEY, &normalized)?;
-        Ok(normalized)
     }
 
     /// Loads and deserializes a typed setting by key.
@@ -190,6 +189,8 @@ mod tests {
         let mut config = AppConfig {
             theme: AppTheme::Dark,
             autosave_enabled: false,
+            writing_mode: "direct".to_owned(),
+            active_skill_ids: vec!["lieflat-gongwen".to_owned()],
             ..AppConfig::default()
         };
         config
@@ -197,43 +198,5 @@ mod tests {
             .insert("仿宋_GB2312".to_owned(), "Noto Serif CJK SC".to_owned());
         store.save_app_config(&config).expect("config should save");
         assert_eq!(store.app_config().expect("config should load"), config);
-    }
-
-    #[test]
-    fn generic_settings_validate_keys_and_delete() {
-        let store = DocumentStore::open_in_memory().expect("store should open");
-        store
-            .set_setting("provider.default", &"ollama")
-            .expect("setting should save");
-        let value: Option<String> = store
-            .get_setting("provider.default")
-            .expect("setting should load");
-        assert_eq!(value.as_deref(), Some("ollama"));
-        assert!(
-            store
-                .delete_setting("provider.default")
-                .expect("setting should delete")
-        );
-        assert!(matches!(
-            store.set_setting("../secret", &true),
-            Err(StoreError::InvalidSettingKey(_))
-        ));
-    }
-
-    #[test]
-    fn knowledge_base_config_round_trips_without_credentials() {
-        let store = DocumentStore::open_in_memory().expect("store should open");
-        assert_eq!(store.kb_config().unwrap(), KbConfig::default());
-        let saved = store
-            .save_kb_config(KbConfig {
-                enabled: true,
-                vault: " 政务库 ".to_owned(),
-                ..KbConfig::default()
-            })
-            .expect("config should save");
-        assert_eq!(saved.vault, "政务库");
-        assert_eq!(store.kb_config().unwrap(), saved);
-        let json = serde_json::to_string(&saved).unwrap();
-        assert!(!json.to_ascii_lowercase().contains("token"));
     }
 }

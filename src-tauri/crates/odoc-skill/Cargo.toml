@@ -1,0 +1,19 @@
+[package]
+name = "odoc-skill"
+version = "0.1.0"
+description = "Standard SKILL.md discovery, progressive reading, and sandboxed script runner for Bingbi"
+edition = "2024"
+rust-version = "1.85"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_yaml = "0.9"
+thiserror = "2.0"
+ts-rs = { version = "11.1", features = ["serde-compat"] }
+walkdir = "2.5"
+
+[dev-dependencies]
+tempfile = "3.15"
+
+[lints]
+workspace = true

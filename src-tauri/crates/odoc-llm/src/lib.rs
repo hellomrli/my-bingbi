@@ -10,7 +10,7 @@ pub use provider::{LlmProvider, ProviderClient};
 pub use types::{
     Capabilities, ChatDelta, ChatMessage, ChatRequest, ChatResponse, ChatRole,
     ConnectionTestResult, ProviderKind, ProviderProfile, ProviderProfileInput, TokenUsage,
-    builtin_provider_profiles,
+    ToolCall, ToolCallDelta, ToolDefinition, builtin_provider_profiles,
 };
 
 /// Emits the frontend declarations owned by this crate.
@@ -22,6 +22,9 @@ pub fn typescript_bindings() -> String {
         ProviderProfileInput::decl(),
         ProviderProfile::decl(),
         ChatRole::decl(),
+        ToolDefinition::decl(),
+        ToolCall::decl(),
+        ToolCallDelta::decl(),
         ChatMessage::decl(),
         ChatRequest::decl(),
         TokenUsage::decl(),

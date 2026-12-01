@@ -1,5 +1,6 @@
-//! State shared by the IPC commands and the background sync supervisor.
+//! Shared runtime state for IPC commands.
 
+use odoc_skill::SkillRegistry;
 use odoc_store::{DocumentStore, LocalCrashReporter, SecretStore};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -8,7 +9,8 @@ pub(crate) struct AppState {
     pub(crate) documents: Mutex<DocumentStore>,
     pub(crate) secrets: Box<dyn SecretStore>,
     pub(crate) crash_reporter: LocalCrashReporter,
-    pub(crate) kb_sync_generation: tokio::sync::watch::Sender<u64>,
-    pub(crate) user_pack_root: PathBuf,
-    pub(crate) pack_issues: Vec<String>,
+    pub(crate) skills: Mutex<SkillRegistry>,
+    pub(crate) skill_issues: Mutex<Vec<String>>,
+    pub(crate) builtin_skill_root: PathBuf,
+    pub(crate) user_skill_root: PathBuf,
 }

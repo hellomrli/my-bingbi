@@ -1,6 +1,6 @@
 use odoc_llm::{
-    ChatMessage, ChatRequest, ChatRole, LlmError, LlmProvider, ProviderClient, ProviderKind,
-    ProviderProfile, ProviderProfileInput,
+    ChatMessage, ChatRequest, LlmError, LlmProvider, ProviderClient, ProviderKind, ProviderProfile,
+    ProviderProfileInput, ToolCall, ToolDefinition,
 };
 use odoc_model::SecurityLevel;
 use std::time::Duration;
@@ -19,14 +19,12 @@ struct MockResponse {
 
 fn chat_request(security_level: SecurityLevel) -> ChatRequest {
     ChatRequest {
-        messages: vec![ChatMessage {
-            role: ChatRole::User,
-            content: "请回复：收到".to_owned(),
-        }],
+        messages: vec![ChatMessage::user("请回复：收到")],
         temperature: Some(0.2),
         max_tokens: Some(64),
         json_mode: false,
         security_level,
+        tools: Vec::new(),
     }
 }
 
@@ -252,45 +250,6 @@ async fn openai_chat_accepts_cline_success_data_envelope() {
     assert_eq!(response.content, "收到");
     assert_eq!(response.finish_reason.as_deref(), Some("stop"));
     assert_eq!(response.usage.expect("usage should exist").total_tokens, 10);
-    task.await.expect("mock server should finish");
-}
-
-#[tokio::test]
-async fn cline_pass_omits_the_completion_cap() {
-    let body = r#"{"success":true,"data":{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":1,"total_tokens":6}}}"#;
-    let (base_url, request_rx, task) = spawn_server(MockResponse {
-        status: "200 OK",
-        content_type: "application/json",
-        chunks: vec![body.as_bytes().to_vec()],
-        initial_delay: Duration::ZERO,
-        chunk_delay: Duration::ZERO,
-    })
-    .await;
-    let client = ProviderClient::new(
-        ProviderProfile::try_from(ProviderProfileInput {
-            id: "cline-pass".to_owned(),
-            kind: ProviderKind::OpenAiCompatible,
-            display_name: "Cline Pass".to_owned(),
-            base_url: format!("{base_url}/api/v1"),
-            model: "cline-pass/deepseek-v4.1-flash".to_owned(),
-            enabled: true,
-        })
-        .expect("profile"),
-        Some("cline-key".to_owned()),
-    )
-    .expect("client should build");
-    let mut request = chat_request(SecurityLevel::Internal);
-    request.max_tokens = Some(512);
-
-    client.chat(request).await.expect("chat should succeed");
-
-    let request =
-        String::from_utf8_lossy(&request_rx.await.expect("request should be captured")).to_string();
-    let body = request.split("\r\n\r\n").nth(1).expect("body should exist");
-    assert!(
-        !body.contains("\"max_tokens\""),
-        "Cline Pass must let the gateway choose the output limit"
-    );
     task.await.expect("mock server should finish");
 }
 
@@ -547,19 +506,14 @@ async fn anthropic_chat_uses_messages_endpoint_with_api_key_header() {
     .expect("client should build");
     let request = ChatRequest {
         messages: vec![
-            ChatMessage {
-                role: ChatRole::System,
-                content: "你是公文助手".to_owned(),
-            },
-            ChatMessage {
-                role: ChatRole::User,
-                content: "请回复：收到".to_owned(),
-            },
+            ChatMessage::system("你是公文助手"),
+            ChatMessage::user("请回复：收到"),
         ],
         temperature: Some(0.2),
         max_tokens: Some(4096),
         json_mode: false,
         security_level: SecurityLevel::Internal,
+        tools: Vec::new(),
     };
 
     let response = client.chat(request).await.expect("chat should succeed");
@@ -813,4 +767,110 @@ async fn restricted_documents_never_embed_to_a_remote_provider() {
         .await
         .expect_err("request to unreachable host must fail");
     assert_ne!(error.code(), "remote_provider_blocked");
+}
+
+#[tokio::test]
+async fn openai_and_anthropic_support_tool_calls_and_results() {
+    let tool = ToolDefinition {
+        name: "read_skill_file".to_owned(),
+        description: "读取技能文档".to_owned(),
+        parameters: serde_json::json!({
+            "type": "object",
+            "properties": { "path": { "type": "string" } },
+            "required": ["path"]
+        }),
+    };
+
+    // OpenAI non-streaming tool call
+    let openai_body = r#"{"choices":[{"message":{"content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"read_skill_file","arguments":"{\"path\":\"参数卡.md\"}"}}]},"finish_reason":"tool_calls"}]}"#;
+    let (base_url, request_rx, task) = spawn_server(MockResponse {
+        status: "200 OK",
+        content_type: "application/json",
+        chunks: vec![openai_body.as_bytes().to_vec()],
+        initial_delay: Duration::ZERO,
+        chunk_delay: Duration::ZERO,
+    })
+    .await;
+    let client = ProviderClient::new(profile(ProviderKind::OpenAiCompatible, base_url), None)
+        .expect("client should build");
+    let response = client
+        .chat(ChatRequest {
+            messages: vec![
+                ChatMessage::user("写调研报告"),
+                ChatMessage::assistant_with_tools(
+                    "",
+                    vec![ToolCall {
+                        id: "call_0".to_owned(),
+                        name: "read_skill_file".to_owned(),
+                        arguments: r#"{"path":"SKILL.md"}"#.to_owned(),
+                    }],
+                ),
+                ChatMessage::tool_result("call_0", "read_skill_file", "# SKILL"),
+            ],
+            temperature: Some(0.2),
+            max_tokens: Some(128),
+            json_mode: false,
+            security_level: SecurityLevel::Internal,
+            tools: vec![tool.clone()],
+        })
+        .await
+        .expect("openai tool call should succeed");
+    assert_eq!(response.tool_calls.len(), 1);
+    assert_eq!(response.tool_calls[0].name, "read_skill_file");
+    let req = String::from_utf8_lossy(&request_rx.await.expect("req")).to_string();
+    assert!(req.contains("\"tools\""));
+    assert!(req.contains("\"tool_call_id\":\"call_0\""));
+    task.await.expect("server finish");
+
+    // Anthropic streaming tool call
+    let events = concat!(
+        "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":0}}}\n\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"read_skill_file\"}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"SKILL.md\\\"}\"}}\n\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":5}}\n\n",
+        "data: {\"type\":\"message_stop\"}\n\n"
+    );
+    let (base_url, request_rx, task) = spawn_server(MockResponse {
+        status: "200 OK",
+        content_type: "text/event-stream",
+        chunks: vec![events.as_bytes().to_vec()],
+        initial_delay: Duration::ZERO,
+        chunk_delay: Duration::ZERO,
+    })
+    .await;
+    let client = ProviderClient::new(
+        profile(ProviderKind::Anthropic, base_url),
+        Some("k".to_owned()),
+    )
+    .expect("client should build");
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    client
+        .chat_stream(
+            ChatRequest {
+                messages: vec![ChatMessage::user("写调研报告")],
+                temperature: None,
+                max_tokens: Some(128),
+                json_mode: false,
+                security_level: SecurityLevel::Internal,
+                tools: vec![tool],
+            },
+            tx,
+        )
+        .await
+        .expect("anthropic stream tool call should succeed");
+    let mut name = String::new();
+    let mut args = String::new();
+    while let Some(delta) = rx.recv().await {
+        for call in delta.tool_calls {
+            if let Some(n) = call.name {
+                name = n;
+            }
+            args.push_str(&call.arguments_delta);
+        }
+    }
+    assert_eq!(name, "read_skill_file");
+    assert_eq!(args, r#"{"path":"SKILL.md"}"#);
+    let req = String::from_utf8_lossy(&request_rx.await.expect("req")).to_string();
+    assert!(req.contains("\"input_schema\""));
+    task.await.expect("server finish");
 }

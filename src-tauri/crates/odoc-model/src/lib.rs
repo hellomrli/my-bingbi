@@ -1,3 +1,6 @@
+pub mod markdown;
+pub use markdown::{apply_markdown, odoc_to_markdown, parse_markdown_blocks};
+
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;

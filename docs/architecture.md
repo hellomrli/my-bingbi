@@ -1,43 +1,35 @@
-# 文档模型与生成流水线
+# 秉笔 2.0 架构说明
 
-[返回文档入口](index.md)
+秉笔 2.0 是 **SKILL.md 驱动的对话式公文写作桌面端 + GB/T 9704 排版导出内核**，由 React + TypeScript 前端与 Rust Cargo Workspace（7 个 crate + Tauri 壳）组成。
 
-## 分层
+## 模块分层
 
-```
-前端  React + TypeScript          编辑器 / 版式预览 / 质检面板
-  │   IPC
-内核  Rust · Cargo Workspace
-  ├─ odoc-model    公文文档模型（ODoc AST，全系统唯一真相源）
-  ├─ odoc-pack     知识包加载
-  ├─ odoc-llm      多模型适配（OpenAI 兼容 / Anthropic / Ollama）
-  ├─ odoc-kb       知识库（FNS / 本地 vault / MCP）
-  ├─ odoc-lint     规则引擎（确定性校验）
-  ├─ odoc-export   docx / pdf 排版导出
-  ├─ odoc-engine   流水线编排 + 事实台账
-  ├─ odoc-store    SQLite + Keyring
-  └─ src-tauri     Tauri 壳：commands/{document,export,config,kb,model,engine,lint,update}
-```
-
-起草流水线共十步，内核记录每阶段的输入快照，可单阶段重跑：
-
-```
-文种路由 → 事实提取 → 知识库检索 → 骨架生成 → 逐节起草
-        → 降 AI 味 → 规则校验 → 文本校对 → 事实回查 → 质量评分
+```text
+前端  React + TypeScript + Zustand
+  ├─ ChatPanel        空白起步 / 左栏多轮对话 / 参考文件拖拽 / 工具轨迹
+  ├─ DocumentCanvas   右栏连续编辑 / 【待补】跳转定位 / GB/T 9704 红头预览
+  ├─ CheckupDrawer    量化参数仪表盘 / 硬冲突提醒 / 一键请 AI 按体检优化
+  └─ SettingsDialog   模型服务 / 技能与本地参考目录 / 模板与常规设置
+       │  Tauri IPC & Streaming Channel
+内核  Rust · Cargo Workspace (src-tauri/)
+  ├─ odoc-model   公文 AST（ODoc）与 Markdown/纯文本双向转换
+  ├─ odoc-skill   标准 SKILL.md 发现、YAML frontmatter 解析、防穿越读取与脚本白名单
+  ├─ odoc-llm     OpenAI 兼容 / Anthropic / Ollama 三协议流式对话与 Tool Calling
+  ├─ odoc-lint    纯 Rust 原生公文量化参数体检（等价 check_params.py）+ 占位符/错别字扫描
+  ├─ odoc-engine  WritingAgent 异步工具循环 + 本地参考文件夹只读沙箱检索
+  ├─ odoc-export  GB/T 9704-2012 DOCX 生成、机关红头模板套打、内置 Typst PDF 与多格式提取
+  └─ odoc-store   SQLite（文档 / 版本历史 / 对话记录 / 应用设置）+ 系统 Keyring 密钥存储
 ```
 
-仿写流水线在检索与骨架之间多一步笔法分析：指定一篇范文，提炼其结构、句式、用词与惯用表述，再按新材料起草。
+## 写作执行流
 
-审核流水线共五步，只出意见、不改原文：
+1. 用户在左侧输入需求（可拖入单份参考文件，或预先在设置中挂载本机参考资料目录）。
+2. `WritingAgent` 将已激活的 `SKILL.md` 摘要、当前正文快照与挂载目录清单注入系统提示，启动异步 Tool-Calling 循环（最多 14 轮，老旧不支持 tools 的模型自动降级为纯文本直出）。
+3. Agent 按需渐进读取对应技能的 `SKILL.md`、参数、骨架章节与范文，必要时用 `search_local_refs` / `read_local_ref` 查阅本机参考目录，然后调用 `update_draft` 实时写入右侧文稿画布并自动触发 `check_gongwen_params` 体检。
+4. 每次修改正文都会在 SQLite 自动留存可对比、可恢复的历史版本；正文导出 DOCX / PDF 永不阻断，存在未填 `【待补】` 时仅弹温和提醒。
 
-```
-文种复核 → 规则校验 → 事实回查 → 语义评审 → 质量评分
-```
+## 本地安全与密级边界
 
-## 本地状态与网络边界
-
-ODoc 是正文、元数据、事实和引用的统一结构，公共 TypeScript 声明由 Rust 生成。SQLite 存文档、版本、会话和非敏感配置；Keyring 保存模型及知识库凭据。配置目录沿用 my-wordediter 名称，不要因项目显示名变化而手动改路径。
-
-秘密及以上任务拒绝远程模型，上传材料和知识库引用的密级并入任务检查。这个软件边界不能代替组织的保密管理要求或系统环境验证。
-
-浏览器开发模式使用本地工厂和 mock IPC，不读取桌面知识包或发起真实模型调用；正式操作在 Tauri 桌面内核执行。
+- **本地存储**：文档、版本、对话与非敏感设置存于本机 SQLite，API Key 存于系统 Keyring。
+- **密级保护**：文稿或参考材料标记为“秘密 / 机密”时，内核强制阻断一切远程云端模型，只允许本机 Ollama 等本地服务。
+- **沙箱边界**：技能文件读取与本地参考目录检索均校验路径规范化并拒绝符号链接与 `..` 路径穿越；参考资料与技能文本均明确标识为不可信内容边界。
